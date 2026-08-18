@@ -43,12 +43,12 @@ sing-box update 1.13.19
   D. 设置 sing-box 定时清除日志&重启
   E. 取消 sing-box 定时清除日志&重启
  
-[INF] 版本信息:sing-box 1.12.17
+[INF] 版本信息:sing-box 1.13.19
 [INF] sing-box状态: 已运行
 [INF] sing-box是否开机自启: 是
 [INF] ##################### 
 [INF] 进程ID:303895 
-[INF] 运行时长：Sun 2022-09-18 14:52:42 CST; 1min 42s ago  
+[INF] 运行时长：Sun 2026-08-18 14:52:42 CST; 1min 42s ago  
 [INF] 内存占用:14336 kB 
 [INF] ##################### 
 [INF] 配置文件路径:/usr/local/etc/sing-box/config.json 
