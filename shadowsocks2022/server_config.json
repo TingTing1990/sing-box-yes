@@ -31,7 +31,7 @@
         {
             "type": "shadowsocks",
             "tag": "ss2022-in",
-            "listen": "0.0.0.0",
+            "listen": "::",
             "listen_port": 54321,
             "method": "2022-blake3-aes-128-gcm",
             "password": "8JCsPssfgS8tiRwiMlhARg=="
