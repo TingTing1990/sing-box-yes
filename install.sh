@@ -1,779 +1,634 @@
-#!/bin/bash
-
-#####################################################
-#This shell script is used for sing-box installation
-#Usage：
-#
-#Author:FranzKafka
-#Date:2025-11-26
-#Version:0.0.2
-#####################################################
-
-#Some basic definitions
-plain='\033[0m'
-red='\033[0;31m'
-blue='\033[1;34m'
-pink='\033[1;35m'
-green='\033[0;32m'
-yellow='\033[0;33m'
-
-#os
-OS_RELEASE=''
-
-#arch
-OS_ARCH=''
-
-#sing-box version
-SING_BOX_VERSION=''
-
-#script version
-SING_BOX_YES_VERSION='0.0.2'
-
-#package download path
-DOWNLAOD_PATH='/usr/local/sing-box'
-
-#backup config path
-CONFIG_BACKUP_PATH='/usr/local/etc'
-
-#config install path
-CONFIG_FILE_PATH='/usr/local/etc/sing-box'
-
-#binary install path
-BINARY_FILE_PATH='/usr/local/bin/sing-box'
-
-#scritp install path
-SCRIPT_FILE_PATH='/usr/local/sbin/sing-box'
-
-#service install path
-SERVICE_FILE_PATH='/etc/systemd/system/sing-box.service'
-
-#log file save path
-DEFAULT_LOG_FILE_SAVE_PATH='/usr/local/sing-box/sing-box.log'
-
-#sing-box status define
-declare -r SING_BOX_STATUS_RUNNING=1
-declare -r SING_BOX_STATUS_NOT_RUNNING=0
-declare -r SING_BOX_STATUS_NOT_INSTALL=255
-
-#log file size which will trigger log clear
-#here we set it as 25M
-declare -r DEFAULT_LOG_FILE_DELETE_TRIGGER=25
-
-#utils
-function LOGE() {
-    echo -e "${red}[ERR] $* ${plain}"
-}
-
-function LOGI() {
-    echo -e "${green}[INF] $* ${plain}"
-}
-
-function LOGD() {
-    echo -e "${yellow}[DEG] $* ${plain}"
-}
-
-confirm() {
-    if [[ $# > 1 ]]; then
-        echo && read -p "$1 [默认$2]: " temp
-        if [[ x"${temp}" == x"" ]]; then
-            temp=$2
-        fi
-    else
-        read -p "$1 [y/n]: " temp
-    fi
-    if [[ x"${temp}" == x"y" || x"${temp}" == x"Y" ]]; then
-        return 0
-    else
-        return 1
-    fi
-}
-
-#Root check
-[[ $EUID -ne 0 ]] && LOGE "请使用root用户运行该脚本" && exit 1
-
-#System check
-os_check() {
-    LOGI "检测当前系统中..."
-    if [[ -f /etc/redhat-release ]]; then
-        OS_RELEASE="centos"
-    elif cat /etc/issue | grep -Eqi "debian"; then
-        OS_RELEASE="debian"
-    elif cat /etc/issue | grep -Eqi "ubuntu"; then
-        OS_RELEASE="ubuntu"
-    elif cat /etc/issue | grep -Eqi "centos|red hat|redhat"; then
-        OS_RELEASE="centos"
-    elif cat /proc/version | grep -Eqi "debian"; then
-        OS_RELEASE="debian"
-    elif cat /proc/version | grep -Eqi "ubuntu"; then
-        OS_RELEASE="ubuntu"
-    elif cat /proc/version | grep -Eqi "centos|red hat|redhat"; then
-        OS_RELEASE="centos"
-    else
-        LOGE "系统检测错误,请联系脚本作者!" && exit 1
-    fi
-    LOGI "系统检测完毕,当前系统为:${OS_RELEASE}"
-}
-
-#arch check
-arch_check() {
-    LOGI "检测当前系统架构中..."
-    OS_ARCH=$(arch)
-    LOGI "当前系统架构为 ${OS_ARCH}"
-
-    if [[ ${OS_ARCH} == "x86_64" || ${OS_ARCH} == "x64" || ${OS_ARCH} == "amd64" ]]; then
-        OS_ARCH="amd64"
-    elif [[ ${OS_ARCH} == "aarch64" || ${OS_ARCH} == "arm64" ]]; then
-        OS_ARCH="arm64"
-    else
-        OS_ARCH="amd64"
-        LOGE "检测系统架构失败，使用默认架构: ${OS_ARCH}"
-    fi
-    LOGI "系统架构检测完毕,当前系统架构为:${OS_ARCH}"
-}
-
-#sing-box status check,-1 means didn't install,0 means failed,1 means running
-status_check() {
-    if [[ ! -f "${SERVICE_FILE_PATH}" ]]; then
-        return ${SING_BOX_STATUS_NOT_INSTALL}
-    fi
-    temp=$(systemctl status sing-box | grep Active | awk '{print $3}' | cut -d "(" -f2 | cut -d ")" -f1)
-    if [[ x"${temp}" == x"running" ]]; then
-        return ${SING_BOX_STATUS_RUNNING}
-    else
-        return ${SING_BOX_STATUS_NOT_RUNNING}
-    fi
-}
-
-#check config provided by sing-box core
-config_check() {
-    if [[ ! -f "${CONFIG_FILE_PATH}/config.json" ]]; then
-        LOGE "${CONFIG_FILE_PATH}/config.json 不存在,配置检查失败"
-        return
-    else
-        info=$(${BINARY_FILE_PATH} check -c ${CONFIG_FILE_PATH}/config.json)
-        if [[ $? -ne 0 ]]; then
-            LOGE "配置检查失败,请查看日志"
-        else
-            LOGI "恭喜:配置检查通过"
-        fi
-    fi
-}
-
-set_as_entrance() {
-    if [[ ! -f "${SCRIPT_FILE_PATH}" ]]; then
-        wget --no-check-certificate -O ${SCRIPT_FILE_PATH} https://raw.githubusercontent.com/TingTing1990/sing-box-yes/main/install.sh
-        chmod +x ${SCRIPT_FILE_PATH}
-    fi
-}
-
-#show sing-box status
-show_status() {
-    status_check
-    case $? in
-    0)
-        show_sing_box_version
-        echo -e "[INF] sing-box状态: ${yellow}未运行${plain}"
-        show_enable_status
-        LOGI "配置文件路径:${CONFIG_FILE_PATH}/config.json"
-        LOGI "可执行文件路径:${BINARY_FILE_PATH}"
-        ;;
-    1)
-        show_sing_box_version
-        echo -e "[INF] sing-box状态: ${green}已运行${plain}"
-        show_enable_status
-        show_running_status
-        LOGI "配置文件路径:${CONFIG_FILE_PATH}/config.json"
-        LOGI "可执行文件路径:${BINARY_FILE_PATH}"
-        ;;
-    255)
-        echo -e "[INF] sing-box状态: ${red}未安装${plain}"
-        ;;
-    esac
-}
-
-#show sing-box running status
-show_running_status() {
-    status_check
-    if [[ $? == ${SING_BOX_STATUS_RUNNING} ]]; then
-        local pid=$(pidof sing-box)
-        local runTime=$(systemctl status sing-box | grep Active | awk '{for (i=5;i<=NF;i++)printf("%s ", $i);print ""}')
-        local memCheck=$(cat /proc/${pid}/status | grep -i vmrss | awk '{print $2,$3}')
-        LOGI "#####################"
-        LOGI "进程ID:${pid}"
-        LOGI "运行时长：${runTime}"
-        LOGI "内存占用:${memCheck}"
-        LOGI "#####################"
-    else
-        LOGE "sing-box未运行"
-    fi
-}
-
-#show sing-box version
-show_sing_box_version() {
-    LOGI "版本信息:$(${BINARY_FILE_PATH} version)"
-}
-
-#show sing-box enable status,enabled means sing-box can auto start when system boot on
-show_enable_status() {
-    local temp=$(systemctl is-enabled sing-box)
-    if [[ x"${temp}" == x"enabled" ]]; then
-        echo -e "[INF] sing-box是否开机自启: ${green}是${plain}"
-    else
-        echo -e "[INF] sing-box是否开机自启: ${red}否${plain}"
-    fi
-}
-
-#installation path create & delete,1->create,0->delete
-create_or_delete_path() {
-
-    if [[ $# -ne 1 ]]; then
-        LOGE "invalid input,should be one paremete,and can be 0 or 1"
-        exit 1
-    fi
-    if [[ "$1" == "1" ]]; then
-        LOGI "Will create ${DOWNLAOD_PATH} and ${CONFIG_FILE_PATH} for sing-box..."
-        rm -rf ${DOWNLAOD_PATH} ${CONFIG_FILE_PATH}
-        mkdir -p ${DOWNLAOD_PATH} ${CONFIG_FILE_PATH}
-        if [[ $? -ne 0 ]]; then
-            LOGE "create ${DOWNLAOD_PATH} and ${CONFIG_FILE_PATH} for sing-box failed"
+#!/usr/bin/env bash
+# With bash <(curl ...), the script and the interactive menu have separate inputs.
+# Save the unread program from that same pipe before running it.
+if [[ ${BASH_SOURCE[0]:-} == "$0" && -p $0 ]]; then
+    (
+        set -eu
+        entry=$(mktemp -d /tmp/sing-box-entry.XXXXXXXX)
+        trap 'rm -f -- "$entry/install.sh"; rmdir -- "$entry"' EXIT
+        cat -- "$0" > "$entry/install.sh"
+        if [[ $(head -n 1 "$entry/install.sh") != '#!/usr/bin/env bash' ||
+              $(tail -n 1 "$entry/install.sh") != '# End of sing-box-yes manager' ]]; then
+            echo '[ERR] install.sh 下载不完整。' >&2
             exit 1
-        else
-            LOGI "create ${DOWNLAOD_PATH} adn ${CONFIG_FILE_PATH} for sing-box success"
         fi
-    elif [[ "$1" == "0" ]]; then
-        LOGI "Will delete ${DOWNLAOD_PATH} and ${CONFIG_FILE_PATH}..."
-        rm -rf ${DOWNLAOD_PATH} ${CONFIG_FILE_PATH}
-        if [[ $? -ne 0 ]]; then
-            LOGE "delete ${DOWNLAOD_PATH} and ${CONFIG_FILE_PATH} failed"
-            exit 1
-        else
-            LOGI "delete ${DOWNLAOD_PATH} and ${CONFIG_FILE_PATH} success"
-        fi
-    fi
+        bash -n "$entry/install.sh"
+        bash "$entry/install.sh" "$@"
+    )
+    exit $?
+fi
+#!/usr/bin/env bash
+# sing-box-yes manager, maintained by TingTing1990. Original project: FranzKafkaYu/sing-box-yes.
+set -Eeuo pipefail
+umask 022
+MANAGER_VERSION='0.1.1-rc.4'
+REPO='TingTing1990/sing-box-yes'
+TEMPLATE_REV='063dd39182005bb31230891d2ddd5fef10045d0f'
+TEMPLATE_SHA='8db49dadaa0d95a34e993adb3cfa0713d158b8d4933e2c29a60d1761f72a24b7'
+# Public example from the pinned template, used only to reject reused example credentials.
+SAMPLE_KEY='8JCsPssfgS8tiRwiMlhARg=='
+SERVICE=sing-box.service
+UNIT=/etc/systemd/system/sing-box.service
+CORE=/usr/local/bin/sing-box
+MANAGER=/usr/local/sbin/sing-box
+CONF=/usr/local/etc/sing-box/config.json
+LOGDIR=/usr/local/sing-box
+STATE=/var/lib/sing-box-yes
+RELEASES=/usr/local/lib/sing-box-yes
+CRON=/etc/cron.d/sing-box-yes
+LOCK=/run/sing-box-yes.lock
+OWNER='TingTing1990/sing-box-yes:1'
+SELF=${BASH_SOURCE[0]:-}
+TMP='' STAGE='' NEXT='' LINKDIR='' UNDO=0
 
+info() { printf '[INF] %s\n' "$*"; }
+die() { printf '[ERR] %s\n' "$*" >&2; exit 1; }
+exists() { [[ -e $1 || -L $1 ]]; }
+prop() { systemctl show "$SERVICE" --property="$1" --value; }
+load_state() {
+    local value rc=0
+    value=$(prop LoadState) || rc=$?
+    if (( rc != 0 )) && [[ $rc != 4 || $value != not-found ]]; then return "$rc"; fi
+    [[ -n $value ]] || return 1
+    printf '%s\n' "$value"
 }
-
-#install some common utils
-install_base() {
-    if [[ ${OS_RELEASE} == "ubuntu" || ${OS_RELEASE} == "debian" ]]; then
-        apt install wget tar jq -y
-    elif [[ ${OS_RELEASE} == "centos" ]]; then
-        yum install wget tar jq -y
-    fi
-}
-
-#download sing-box  binary
-download_sing-box() {
-    LOGD "开始下载sing-box..."
-    os_check && arch_check && install_base
-    if [[ $# -gt 1 ]]; then
-        echo -e "${red}invalid input,plz check your input: $* ${plain}"
-        exit 1
-    elif [[ $# -eq 1 ]]; then
-        SING_BOX_VERSION=$1
-        local SING_BOX_VERSION_TEMP="v${SING_BOX_VERSION}"
-    else
-        local SING_BOX_VERSION_TEMP=$(curl -Ls "https://api.github.com/repos/SagerNet/sing-box/releases/latest" | grep '"tag_name":' | sed -E 's/.*"([^"]+)".*/\1/')
-        SING_BOX_VERSION=${SING_BOX_VERSION_TEMP:1}
-    fi
-    LOGI "将选择使用版本:${SING_BOX_VERSION}"
-    local DOWANLOAD_URL="https://github.com/SagerNet/sing-box/releases/download/${SING_BOX_VERSION_TEMP}/sing-box-${SING_BOX_VERSION}-linux-${OS_ARCH}.tar.gz"
-
-    #here we need create directory for sing-box
-    create_or_delete_path 1
-    wget -N --no-check-certificate -O ${DOWNLAOD_PATH}/sing-box-${SING_BOX_VERSION}-linux-${OS_ARCH}.tar.gz ${DOWANLOAD_URL}
-
-    if [[ $? -ne 0 ]]; then
-        LOGE "Download sing-box failed,plz be sure that your network work properly and can access github"
-        create_or_delete_path 0
-        exit 1
-    else
-        LOGI "下载sing-box成功"
+safe_directory() {
+    local directory=$1 mode
+    if exists "$directory"; then
+        [[ -d $directory && ! -L $directory && $(stat -c %u -- "$directory") == 0 ]] ||
+            die "管理目录归属不符：$directory"
+        mode=$(stat -c %a -- "$directory")
+        (( (8#$mode & 022) == 0 )) || die "管理目录允许非 root 写入：$directory"
     fi
 }
-
-#dwonload  config examples,this should be called when dowanload sing-box
-download_config() {
-    LOGD "开始下载sing-box配置模板..."
-    if [[ ! -d ${CONFIG_FILE_PATH} ]]; then
-        mkdir -p ${CONFIG_FILE_PATH}
-    fi
-    if [[ ! -f "${CONFIG_FILE_PATH}/config.json" ]]; then
-        wget --no-check-certificate -O ${CONFIG_FILE_PATH}/config.json https://raw.githubusercontent.com/TingTing1990/sing-box-yes/main/shadowsocks2022/server_config.json
-        if [[ $? -ne 0 ]]; then
-            LOGE "下载sing-box配置模板失败,请检查网络"
-            exit 1
-        else
-            LOGI "下载sing-box配置模板成功"
-        fi
-    else
-        LOGI "${CONFIG_FILE_PATH} 已存在,无需重复下载"
+# Managed files live below /usr/local; protect missing destinations as well as existing ones.
+check_local_directories() {
+    local directory
+    for directory in /usr /usr/local /usr/local/bin /usr/local/sbin /usr/local/lib /usr/local/etc \
+        "$(dirname "$CONF")" "$LOGDIR" "$RELEASES"; do
+        safe_directory "$directory"
+    done
+}
+digest() { sha256sum < "$1" | cut -d' ' -f1; }
+valid_version() { [[ $1 =~ ^[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z]+([.-][0-9A-Za-z]+)*)?$ ]]; }
+valid_id() { [[ $1 =~ ^v[0-9][0-9A-Za-z.-]*-[a-f0-9]{64}$ ]]; }
+fetch() {
+    curl --fail --silent --show-error --location --proto '=https' --proto-redir '=https' \
+        --connect-timeout 15 --max-time 300 --retry 2 --output "$2" "$1"
+}
+tempdir() {
+    if [[ -z $TMP ]]; then TMP=$(mktemp -d /var/tmp/sing-box-yes.XXXXXXXX); fi
+}
+lock() {
+    umask 077
+    exec 9>"$LOCK"
+    umask 022
+    flock -n 9 || die '另一个管理操作正在进行。'
+}
+owned() { [[ -f $STATE/owner && ! -L $STATE/owner && $(<"$STATE/owner") == "$OWNER" ]]; }
+own_unit() { [[ -f $UNIT && ! -L $UNIT ]] && grep -Fxq "# Managed by $OWNER" "$UNIT"; }
+own_manager() { [[ -f $MANAGER && ! -L $MANAGER ]] && grep -Fxq "# Managed by $OWNER" "$MANAGER"; }
+own_cron() { [[ -f $CRON && ! -L $CRON ]] && grep -Fxq "# Managed by $OWNER" "$CRON"; }
+# Managed by TingTing1990/sing-box-yes:1
+current_release() {
+    local target id
+    [[ -L $CORE ]] || die "无法识别核心归属：$CORE"
+    target=$(readlink -- "$CORE")
+    id=${target#"$RELEASES"/}; id=${id%/sing-box}
+    valid_id "$id" && [[ $target == "$RELEASES/$id/sing-box" && -x $target ]] ||
+        die "核心链接没有指向本工具管理的发行包：$CORE"
+    printf '%s\n' "$id"
+}
+verify_service() {
+    local fragment command
+    owned || die '当前实例不属于此管理器。'
+    own_unit || die 'unit 来源与安装记录不符。'
+    fragment=$(prop FragmentPath)
+    [[ $fragment == "$UNIT" ]] || die "服务来源与记录不符：$fragment"
+    command=$(prop ExecStart)
+    [[ $command == *"path=$CORE ; argv[]=$CORE run -c $CONF ;"* ]] ||
+        die '服务 ExecStart 已改变，请先核实其核心和配置路径。'
+    current_release >/dev/null
+}
+ensure_tools() {
+    local tool missing=0
+    for tool in curl jq tar gzip diff cmp sha256sum; do command -v "$tool" >/dev/null || missing=1; done
+    if [[ -f /etc/debian_version && ! -s /etc/ssl/certs/ca-certificates.crt ]]; then missing=1; fi
+    if (( missing )); then
+        if command -v apt-get >/dev/null; then
+            apt-get update
+            apt-get install -y --no-install-recommends ca-certificates curl jq tar gzip diffutils coreutils
+        elif command -v dnf >/dev/null; then
+            dnf install -y ca-certificates curl jq tar gzip diffutils coreutils
+        elif command -v yum >/dev/null; then
+            yum install -y ca-certificates curl jq tar gzip diffutils coreutils
+        else die '需要 curl、jq、tar、gzip、diff、sha256sum 和系统 CA 证书。'; fi
     fi
 }
-
-#backup config，this will be called when update sing-box
-backup_config() {
-    LOGD "开始备份sing-box配置文件..."
-    if [[ ! -f "${CONFIG_FILE_PATH}/config.json" ]]; then
-        LOGE "当前无可备份配置文件"
-        return 0
-    else
-        mv ${CONFIG_FILE_PATH}/config.json ${CONFIG_BACKUP_PATH}/config.json.bak
-    fi
-    LOGD "备份sing-box配置文件完成"
-}
-
-#backup config，this will be called when update sing-box
-restore_config() {
-    LOGD "开始还原sing-box配置文件..."
-    if [[ ! -f "${CONFIG_BACKUP_PATH}/config.json.bak" ]]; then
-        LOGE "当前无可备份配置文件"
-        return 0
-    else
-        mv ${CONFIG_BACKUP_PATH}/config.json.bak ${CONFIG_FILE_PATH}/config.json
-    fi
-    LOGD "还原sing-box配置文件完成"
-}
-
-#install sing-box,in this function we will download binary,paremete $1 will be used as version if it's given
-install_sing-box() {
-    set_as_entrance
-    LOGD "开始安装sing-box..."
-    if [[ $# -ne 0 ]]; then
-        download_sing-box $1
-    else
-        download_sing-box
-    fi
-    download_config
-    if [[ ! -f "${DOWNLAOD_PATH}/sing-box-${SING_BOX_VERSION}-linux-${OS_ARCH}.tar.gz" ]]; then
-        clear_sing_box
-        LOGE "could not find sing-box packages,plz check dowanload sing-box whether suceess"
-        exit 1
-    fi
-    cd ${DOWNLAOD_PATH}
-    #decompress sing-box packages
-    tar -xvf sing-box-${SING_BOX_VERSION}-linux-${OS_ARCH}.tar.gz && cd sing-box-${SING_BOX_VERSION}-linux-${OS_ARCH}
-
-    if [[ $? -ne 0 ]]; then
-        clear_sing_box
-        LOGE "解压sing-box安装包失败,脚本退出"
-        exit 1
-    else
-        LOGI "解压sing-box安装包成功"
-    fi
-
-    #install sing-box
-    install -m 755 sing-box ${BINARY_FILE_PATH}
-
-    if [[ $? -ne 0 ]]; then
-        LOGE "install sing-box failed,exit"
-        exit 1
-    else
-        LOGI "install sing-box suceess"
-    fi
-    install_systemd_service && enable_sing-box && start_sing-box
-    LOGI "安装sing-box成功,已启动成功"
-}
-
-#update sing-box
-update_sing-box() {
-    LOGD "开始更新sing-box..."
-    if [[ ! -f "${SERVICE_FILE_PATH}" ]]; then
-        LOGE "当前系统未安装sing-box,请在安装sing-box的前提下使用更新命令"
-        show_menu
-    fi
-    #here we need back up config first,and then restore it after installation
-    backup_config
-    #get the version paremeter
-    if [[ $# -ne 0 ]]; then
-        install_sing-box $1
-    else
-        install_sing-box
-    fi
-    restore_config
-    if ! systemctl restart sing-box; then
-        LOGE "update sing-box failed,please check logs"
-        show_menu
-    else
-        LOGI "update sing-box success"
+prepare_release() {
+    local requested=${1#v} api tag version arch name hash base url entry directory
+    local -a members
+    case "$(uname -m)" in x86_64|amd64) arch=amd64 ;; aarch64|arm64) arch=arm64 ;; *) die '当前仅支持 Linux amd64 和 arm64。' ;; esac
+    api=https://api.github.com/repos/SagerNet/sing-box/releases
+    tempdir
+    if [[ -n $requested ]]; then
+        valid_version "$requested" || die "无效的版本号：$1"
+        api="$api/tags/v$requested"
+    else api="$api/latest"; fi
+    fetch "$api" "$TMP/release.json"
+    tag=$(jq -er '.tag_name | strings' "$TMP/release.json")
+    version=${tag#v}
+    valid_version "$version" && [[ $tag == "v$version" && ( -z $requested || $requested == "$version" ) ]] ||
+        die 'GitHub 返回的版本与请求不符。'
+    base=sing-box-$version-linux-$arch
+    name=$base.tar.gz
+    entry=$(jq -ce --arg name "$name" '[.assets[] | select(.name == $name)] | select(length == 1) | .[0]' "$TMP/release.json")
+    hash=$(jq -er '.digest | strings | select(test("^sha256:[a-f0-9]{64}$")) | ltrimstr("sha256:")' <<< "$entry") ||
+        die "该版本没有可验证的官方 SHA-256：$name"
+    url="https://github.com/SagerNet/sing-box/releases/download/$tag/$name"
+    [[ $(jq -r '.browser_download_url' <<< "$entry") == "$url" ]] || die '官方资产下载地址不匹配。'
+    NEXT="$tag-$hash"
+    info "验证并准备 $tag / linux-$arch"
+    fetch "$url" "$TMP/archive"
+    [[ $(digest "$TMP/archive") == "$hash" ]] || die '发行包 SHA-256 不匹配。'
+    mkdir -p -- "$RELEASES"
+    STAGE=$(mktemp -d "$RELEASES/.stage.XXXXXXXX")
+    members=("$base/sing-box")
+    tar -tzf "$TMP/archive" > "$TMP/members"
+    if grep -Fxq "$base/libcronet.so" "$TMP/members"; then members+=("$base/libcronet.so"); fi
+    tar -xzf "$TMP/archive" -C "$STAGE" --no-same-owner --no-same-permissions --strip-components=1 -- "${members[@]}"
+    chmod 0755 "$STAGE" "$STAGE/sing-box"
+    if [[ -f $STAGE/libcronet.so ]]; then chmod 0644 "$STAGE/libcronet.so"; fi
+    directory=$("$STAGE/sing-box" version)
+    [[ ${directory%%$'\n'*} == "sing-box version $version" ]] || die '候选核心版本与发行包不一致。'
+    if exists "$RELEASES/$NEXT"; then
+        [[ -d $RELEASES/$NEXT && ! -L $RELEASES/$NEXT ]] || die '同名发行目录类型不符。'
+        diff -qr "$STAGE" "$RELEASES/$NEXT" >/dev/null || die '同版本发行目录内容不符，已停止。'
     fi
 }
-
-clear_sing_box() {
-    LOGD "开始清除sing-box..."
-    create_or_delete_path 0 && rm -rf ${SERVICE_FILE_PATH} && rm -rf ${BINARY_FILE_PATH} && rm -rf ${SCRIPT_FILE_PATH}
-    LOGD "清除sing-box完毕"
+publish_release() {
+    if ! exists "$RELEASES/$NEXT"; then mv -T -- "$STAGE" "$RELEASES/$NEXT"; STAGE=''; fi
 }
-
-#uninstall sing-box
-uninstall_sing-box() {
-    LOGD "开始卸载sing-box..."
-    pidOfsing_box=$(pidof sing-box)
-    if [ -n ${pidOfsing_box} ]; then
-        stop_sing-box
-    fi
-    clear_sing_box
-
-    if [ $? -ne 0 ]; then
-        LOGE "卸载sing-box失败,请检查日志"
-        exit 1
-    else
-        LOGI "卸载sing-box成功"
-    fi
+switch_core() {
+    valid_id "$1" && [[ -x $RELEASES/$1/sing-box ]] || die '无法切换至指定核心。'
+    LINKDIR=$(mktemp -d "$(dirname "$CORE")/.sing-box-link.XXXXXXXX")
+    ln -s -- "$RELEASES/$1/sing-box" "$LINKDIR/core"
+    mv -Tf -- "$LINKDIR/core" "$CORE"
+    rmdir -- "$LINKDIR"; LINKDIR=''
 }
-
-#install systemd service
-install_systemd_service() {
-    LOGD "开始安装sing-box systemd服务..."
-    if [ -f "${SERVICE_FILE_PATH}" ]; then
-        rm -rf ${SERVICE_FILE_PATH}
-    fi
-    #create service file
-    touch ${SERVICE_FILE_PATH}
-    if [ $? -ne 0 ]; then
-        LOGE "create service file failed,exit"
-        exit 1
-    else
-        LOGI "create service file success..."
-    fi
-    cat >${SERVICE_FILE_PATH} <<EOF
+discard_release() {
+    local id=$1
+    valid_id "$id" || die '无效的发行目录名。'
+    [[ ! -L $RELEASES/$id ]] || die '发行目录被替换为符号链接。'
+    [[ $(readlink -- "$CORE" || :) != "$RELEASES/$id/sing-box" ]] || die '拒绝移除当前核心。'
+    rm -f -- "$RELEASES/$id/sing-box" "$RELEASES/$id/libcronet.so"
+    if [[ -d $RELEASES/$id ]]; then rmdir --ignore-fail-on-non-empty -- "$RELEASES/$id"; fi
+}
+# Install beside the destination and rename on the same filesystem.
+atomic_file() {
+    local source=$1 dest=$2 mode=$3
+    LINKDIR=$(mktemp -d "$(dirname "$dest")/.sing-box-write.XXXXXXXX")
+    install -m "$mode" -- "$source" "$LINKDIR/file"
+    mv -Tf -- "$LINKDIR/file" "$dest"
+    rmdir -- "$LINKDIR"; LINKDIR=''
+}
+write_unit() {
+    cat <<EOF
+# Managed by $OWNER
 [Unit]
 Description=sing-box Service
 Documentation=https://sing-box.sagernet.org/
 After=network.target nss-lookup.target
-Wants=network.target
 [Service]
 Type=simple
-ExecStart=${BINARY_FILE_PATH} run -c ${CONFIG_FILE_PATH}/config.json
+WorkingDirectory=/
+ExecStart=$CORE run -c $CONF
 Restart=on-failure
-RestartSec=30s
-RestartPreventExitStatus=23
-LimitNPROC=10000
+RestartSec=5s
 LimitNOFILE=1000000
 [Install]
 WantedBy=multi-user.target
 EOF
-    chmod 644 ${SERVICE_FILE_PATH}
-    systemctl daemon-reload
-    LOGD "安装sing-box systemd服务成功"
 }
-
-#start sing-box
-start_sing-box() {
-    if [ -f "${SERVICE_FILE_PATH}" ]; then
-        systemctl start sing-box
-        sleep 1s
-        status_check
-        if [ $? == ${SING_BOX_STATUS_NOT_RUNNING} ]; then
-            LOGE "start sing-box service failed,exit"
-            exit 1
-        elif [ $? == ${SING_BOX_STATUS_RUNNING} ]; then
-            LOGI "start sing-box service success"
-        fi
-    else
-        LOGE "${SERVICE_FILE_PATH} does not exist,can not start service"
-        exit 1
+check_as_service() (
+    exec 9>&-
+    local binary=$1 config=$2 wd=/ user='' group=''
+    if owned && own_unit; then
+        wd=$(prop WorkingDirectory); user=$(prop User); group=$(prop Group)
     fi
+    cd -- "${wd:-/}"
+    if [[ -n $user && $user != root || -n $group ]]; then
+        local -a run=(runuser -u "${user:-root}")
+        if [[ -n $group ]]; then run+=(-g "$group"); fi
+        "${run[@]}" -- "$binary" check -c "$config"
+    else "$binary" check -c "$config"; fi
+)
+live_pid() {
+    local pid
+    systemctl is-active --quiet "$SERVICE" || return 1
+    pid=$(prop MainPID) || return 1
+    [[ $pid =~ ^[1-9][0-9]*$ && /proc/$pid/exe -ef $CORE ]] || return 1
+    printf '%s\n' "$pid"
 }
-
-#restart sing-box
-restart_sing-box() {
-    if [ -f "${SERVICE_FILE_PATH}" ]; then
-        systemctl restart sing-box
-        sleep 1s
-        status_check
-        if [ $? == 0 ]; then
-            LOGE "restart sing-box service failed,exit"
-            exit 1
-        elif [ $? == 1 ]; then
-            LOGI "restart sing-box service success"
-        fi
-    else
-        LOGE "${SERVICE_FILE_PATH} does not exist,can not restart service"
-        exit 1
+wait_healthy() {
+    local i pid last='' stable=0
+    for ((i=0; i<12; i++)); do
+        pid=$(live_pid) || pid=''
+        if [[ -n $pid && $pid == "$last" ]]; then stable=$((stable+1)); else stable=0; fi
+        if (( stable >= 2 )); then return 0; fi
+        last=$pid; sleep 1
+    done
+    die "服务未稳定运行，查看 journalctl -u $SERVICE"
+}
+template_source() {
+    local source
+    source=$(dirname "$SELF")/shadowsocks2022/server_config.json
+    if [[ ! -f $source ]]; then
+        source="$TMP/template"
+        fetch "https://raw.githubusercontent.com/$REPO/$TEMPLATE_REV/shadowsocks2022/server_config.json" "$source" || return 1
     fi
+    [[ $(digest "$source") == "$TEMPLATE_SHA" ]] || return 1
+    printf '%s\n' "$source"
 }
-
-#stop sing-box
-stop_sing-box() {
-    LOGD "开始停止sing-box服务..."
-    status_check
-    if [ $? == ${SING_BOX_STATUS_NOT_INSTALL} ]; then
-        LOGE "sing-box did not install,can not stop it"
-        exit 1
-    elif [ $? == ${SING_BOX_STATUS_NOT_RUNNING} ]; then
-        LOGI "sing-box already stoped,no need to stop it again"
-        exit 1
-    elif [ $? == ${SING_BOX_STATUS_RUNNING} ]; then
-        if ! systemctl stop sing-box; then
-            LOGE "stop sing-box service failed,plz check logs"
-            exit 1
-        fi
-    fi
-    LOGD "停止sing-box服务成功"
-}
-
-#enable sing-box will set sing-box auto start on system boot
-enable_sing-box() {
-    systemctl enable sing-box
-    if [[ $? == 0 ]]; then
-        LOGI "设置sing-box开机自启成功"
-    else
-        LOGE "设置sing-box开机自启失败"
-    fi
-}
-
-#disable sing-box
-disable_sing-box() {
-    systemctl disable sing-box
-    if [[ $? == 0 ]]; then
-        LOGI "取消sing-box开机自启成功"
-    else
-        LOGE "取消sing-box开机自启失败"
-    fi
-}
-
-#show logs
-show_log() {
-    status_check
-    if [[ $? == ${SING_BOX_STATUS_NOT_RUNNING} ]]; then
-        journalctl -u sing-box.service -e --no-pager -f
-    else
-        local disabled=$(cat ${CONFIG_FILE_PATH}/config.json | jq .log.disabled | tr -d '"')
-
-        if [[ ${disabled} == "true" ]]; then
-            LOGI "当前未开启日志,请确认配置"
-            exit 1
-        else
-            local filePath=$(cat ${CONFIG_FILE_PATH}/config.json | jq .log.output | tr -d '"')
-            if [[ ! -n ${filePath} || ! -f ${filePath} ]]; then
-                LOGE "日志${filePath}不存在,查看sing-box日志失败"
-                exit 1
-            else
-                LOGI "日志文件路径:${DEFAULT_LOG_FILE_SAVE_PATH}"
-                tail -f ${DEFAULT_LOG_FILE_SAVE_PATH} -s 3
+# A reused root service configuration may contain credentials and controls startup.
+check_config_path() {
+    local path=$CONF mode
+    [[ -f $path ]] || die "配置文件不存在或不是普通文件：$path"
+    while [[ $path != / ]]; do
+        [[ ! -L $path && $(stat -c %u -- "$path") == 0 ]] ||
+            die "配置路径需要 root 所有且不能使用符号链接：$path"
+        mode=$(stat -c %a -- "$path")
+        (( (8#$mode & 022) == 0 )) || die "配置路径允许组或其他用户写入：$path"
+        if [[ $path == "$CONF" ]]; then
+            [[ -f $path ]] || die "已有配置不是普通文件：$path"
+            if (( (8#$mode & 044) != 0 )); then
+                printf '[WARN] 配置允许组或其他用户读取，请核实密钥访问权限：%s\n' "$path" >&2
             fi
-        fi
-    fi
-}
-
-#clear log,the paremter is log file path
-clear_log() {
-    local filePath=''
-    if [[ $# -gt 0 ]]; then
-        filePath=$1
-    else
-        read -p "请输入日志文件路径": filePath
-        if [[ ! -n ${filePath} ]]; then
-            LOGI "输入的日志文件路径无效,将使用默认的文件路径"
-            filePath=${DEFAULT_LOG_FILE_SAVE_PATH}
-        fi
-    fi
-    LOGI "日志路径为:${filePath}"
-    if [[ ! -f ${filePath} ]]; then
-        LOGE "清除sing-box 日志文件失败,${filePath}不存在,请确认"
-        exit 1
-    fi
-    fileSize=$(ls -la ${filePath} --block-size=M | awk '{print $5}' | awk -F 'M' '{print$1}')
-    if [[ ${fileSize} -gt ${DEFAULT_LOG_FILE_DELETE_TRIGGER} ]]; then
-        rm $1 && systemctl restart sing-box
-        if [[ $? -ne 0 ]]; then
-            LOGE "清除sing-box 日志文件失败"
         else
-            LOGI "清除sing-box 日志文件成功"
+            [[ -d $path ]] || die "配置父路径不是目录：$path"
         fi
-    else
-        LOGI "当前日志大小为${fileSize}M,小于${DEFAULT_LOG_FILE_DELETE_TRIGGER}M,将不会清除"
-    fi
+        path=$(dirname -- "$path")
+    done
 }
-
-#enable auto delete log，need file path as
-enable_auto_clear_log() {
-    LOGI "设置sing-box 定时清除日志..."
-    local disabled=false
-    disabled=$(cat ${CONFIG_FILE_PATH}/config.json | jq .log.disabled | tr -d '"')
-    if [[ ${disabled} == "true" ]]; then
-        LOGE "当前系统未开启日志,将直接退出脚本"
-        exit 0
-    fi
-    local filePath=''
-    if [[ $# -gt 0 ]]; then
-        filePath=$1
-    else
-        filePath=$(cat ${CONFIG_FILE_PATH}/config.json | jq .log.output | tr -d '"')
-    fi
-    if [[ ! -f ${filePath} ]]; then
-        LOGE "${filePath}不存在,设置sing-box 定时清除日志失败"
-        exit 1
-    fi
-    crontab -l >/tmp/crontabTask.tmp
-    echo "0 0 * * 6 sing-box clear ${filePath}" >>/tmp/crontabTask.tmp
-    crontab /tmp/crontabTask.tmp
-    rm /tmp/crontabTask.tmp
-    LOGI "设置sing-box 定时清除日志${filePath}成功"
+# The core validates and formats JSONC, retaining comments. Match whole JSON
+# strings first so that comment markers in passwords, URLs and paths survive.
+config_json() {
+    "$1" format -c "$CONF" | jq -Rsc '
+        gsub("(?<quoted>\"(?:[^\"\\\\]|\\\\.)*\")|//[^\r\n]*|/\\*(?:[^*]|\\*(?!/))*\\*/"; .quoted // " ")
+        | fromjson'
 }
-
-#disable auto dlete log
-disable_auto_clear_log() {
-    crontab -l | grep -v "sing-box clear" | crontab -
-    if [[ $? -ne 0 ]]; then
-        LOGI "取消sing-box 定时清除日志失败"
-    else
-        LOGI "取消sing-box 定时清除日志成功"
+check_existing_config() {
+    local binary=$1
+    check_config_path
+    (
+        cd / || exit 1
+        config_json "$binary" |
+            jq -e --arg sample "$SAMPLE_KEY" '
+                all(.inbounds[]? | .. | objects | select(.type == "shadowsocks") |
+                    (.password?, .users[]?.password?) | strings; . != $sample)
+            ' >/dev/null
+    ) || die '复用配置未通过检查，请核对配置格式及 Shadowsocks 公开示例密钥。'
+}
+make_config() {
+    local source key
+    tempdir
+    source=$(template_source) || die '无法验证配置模板。'
+    key=$("$STAGE/sing-box" generate rand 16 --base64)
+    [[ $key =~ ^[A-Za-z0-9+/]{22}==$ ]] || die '生成 SS2022 密钥失败。'
+    # The secret is passed over stdin rather than a process argument.
+    printf '%s' "$key" | jq -Rse --arg sample "$SAMPLE_KEY" --slurpfile config "$source" '
+        . as $key | $config[0] |
+        if (.inbounds | length) == 1 and .inbounds[0].type == "shadowsocks"
+            and .inbounds[0].method == "2022-blake3-aes-128-gcm" and .inbounds[0].password == $sample
+        then .inbounds[0].password = $key
+        else error("模板已变化，请核对 SS2022 密钥生成方式") end
+    ' > "$TMP/config"
+    chmod 0600 "$TMP/config"
+}
+journal() {
+    printf '%s\n' "$@" > "$STATE/.pending.new"
+    mv -Tf -- "$STATE/.pending.new" "$STATE/pending"
+}
+check_removal_targets() {
+    local id=$1
+    if exists "$UNIT"; then own_unit || die "保留非本工具 unit：$UNIT"; fi
+    if exists "$MANAGER"; then own_manager || die "保留非本工具入口：$MANAGER"; fi
+    if exists "$CRON"; then own_cron || die "保留非本工具任务：$CRON"; fi
+    if exists "$CORE"; then [[ $(current_release) == "$id" ]] || die '核心路径已变化。'; fi
+}
+remove_files() {
+    local id=$1
+    check_removal_targets "$id"
+    if exists "$UNIT"; then
+        systemctl daemon-reload
+        [[ $(prop FragmentPath) == "$UNIT" ]] || die '服务来源已变化，停止清理。'
+        systemctl stop "$SERVICE"
+        systemctl disable "$SERVICE"
+        systemctl reset-failed "$SERVICE" 2>/dev/null || :
+        rm -- "$UNIT"
+        if exists "$UNIT.d"; then info "保留了自定义目录 $UNIT.d，重新安装前请检查。"; fi
     fi
+    systemctl daemon-reload
+    rm -f -- "$CORE" "$MANAGER" "$CRON"
+    discard_release "$id"
+    rm -f -- "$STATE/owner"
+    rm -f -- "$STATE/pending"
+    rmdir --ignore-fail-on-non-empty -- "$STATE" "$RELEASES"
 }
-
-#show help
-show_help() {
-    echo "sing-box-v${SING_BOX_YES_VERSION} 管理脚本使用方法: "
-    echo "------------------------------------------"
-    echo "sing-box              - 显示快捷菜单 (功能更多)"
-    echo "sing-box start        - 启动 sing-box服务"
-    echo "sing-box stop         - 停止 sing-box服务"
-    echo "sing-box restart      - 重启 sing-box服务"
-    echo "sing-box status       - 查看 sing-box 状态"
-    echo "sing-box enable       - 设置 sing-box 开机自启"
-    echo "sing-box disable      - 取消 sing-box 开机自启"
-    echo "sing-box log          - 查看 sing-box 日志"
-    echo "sing-box clear        - 清除 sing-box 日志"
-    echo "sing-box update       - 更新 sing-box 服务"
-    echo "sing-box install      - 安装 sing-box 服务"
-    echo "sing-box uninstall    - 卸载 sing-box 服务"
-    echo "------------------------------------------"
+recover() {
+    local -a j
+    [[ -e $STATE/pending ]] || return 0
+    mapfile -t j < "$STATE/pending"
+    [[ ${#j[@]} == 4 ]] || die '恢复记录无效。'
+    valid_id "${j[2]}" || die '恢复记录中的版本无效。'
+    if ! owned; then
+        if [[ ! -e $STATE/owner && ( ${j[0]} == install || ${j[0]} == remove ) ]] &&
+            ! exists "$CORE" && ! exists "$MANAGER" && ! exists "$UNIT"; then
+            rm -- "$STATE/pending"
+            return 0
+        fi
+        die '恢复记录缺少归属信息。'
+    fi
+    case ${j[0]} in
+        install|remove) remove_files "${j[2]}" ;;
+        update)
+            valid_id "${j[1]}" && [[ ${j[3]} == active || ${j[3]} == inactive ]] || die '升级恢复记录无效。'
+            local cur
+            verify_service
+            cur=$(current_release)
+            [[ $cur == "${j[1]}" || $cur == "${j[2]}" ]] || die '核心路径与恢复记录不符。'
+            if [[ $cur != "${j[1]}" ]]; then switch_core "${j[1]}"; fi
+            if [[ ${j[3]} == active ]]; then
+                if ! live_pid >/dev/null; then
+                    systemctl reset-failed "$SERVICE"
+                    systemctl restart "$SERVICE"
+                fi
+                wait_healthy
+            fi
+            discard_release "${j[2]}"
+            rm -- "$STATE/pending" ;;
+        *) die '未知恢复记录。' ;;
+    esac
+    info '先前操作已恢复，配置和日志保留。'
 }
-
-#show menu
-show_menu() {
-    echo -e "
-  ${green}sing-box-v${SING_BOX_YES_VERSION} 管理脚本${plain}
-  ${green}0.${plain} 退出脚本
-————————————————
-  ${green}1.${plain} 安装 sing-box 服务
-  ${green}2.${plain} 更新 sing-box 服务
-  ${green}3.${plain} 卸载 sing-box 服务
-  ${green}4.${plain} 启动 sing-box 服务
-  ${green}5.${plain} 停止 sing-box 服务
-  ${green}6.${plain} 重启 sing-box 服务
-  ${green}7.${plain} 查看 sing-box 状态
-  ${green}8.${plain} 查看 sing-box 日志
-  ${green}9.${plain} 清除 sing-box 日志
-  ${green}A.${plain} 检查 sing-box 配置
-————————————————
-  ${green}B.${plain} 设置 sing-box 开机自启
-  ${green}C.${plain} 取消 sing-box 开机自启
-  ${green}D.${plain} 设置 sing-box 定时清除日志&重启
-  ${green}E.${plain} 取消 sing-box 定时清除日志&重启
- "
-    show_status
-    echo && read -p "请输入选择[0-E]:" num
-
-    case "${num}" in
-    0)
-        exit 0
-        ;;
-    1)
-        install_sing-box && show_menu
-        ;;
-    2)
-        update_sing-box && show_menu
-        ;;
-    3)
-        uninstall_sing-box && show_menu
-        ;;
-    4)
-        start_sing-box && show_menu
-        ;;
-    5)
-        stop_sing-box && show_menu
-        ;;
-    6)
-        restart_sing-box && show_menu
-        ;;
-    7)
-        show_menu
-        ;;
-    8)
-        show_log && show_menu
-        ;;
-    9)
-        clear_log && show_menu
-        ;;
-    A)
-        config_check && show_menu
-        ;;
-    B)
-        enable_sing-box && show_menu
-        ;;
-    C)
-        disable_sing-box && show_menu
-        ;;
-    D)
-        enable_auto_clear_log
-        ;;
-    E)
-        disable_auto_clear_log
-        ;;
-    *)
-        LOGE "请输入正确的选项 [0-E]"
-        ;;
+clean_linkdir() {
+    if [[ -n $LINKDIR ]]; then rm -f -- "$LINKDIR/file" "$LINKDIR/core"; rmdir -- "$LINKDIR"; fi
+}
+recover_on_exit() (
+    local LINKDIR=''
+    trap clean_linkdir EXIT
+    set -e
+    recover
+)
+cleanup() {
+    local rc=$?
+    trap - EXIT INT TERM HUP
+    set +e
+    if (( UNDO )) && [[ -f $STATE/pending ]]; then
+        local recovery_status
+        recover_on_exit
+        recovery_status=$?
+        if (( recovery_status != 0 )); then printf '[ERR] 自动恢复未完成，修正故障后运行 recover。\n' >&2; fi
+        rc=1
+    fi
+    if [[ -n $STAGE ]]; then rm -f -- "$STAGE/sing-box" "$STAGE/libcronet.so"; rmdir -- "$STAGE"; fi
+    clean_linkdir
+    if [[ -n $TMP && $TMP == /var/tmp/sing-box-yes.* && -d $TMP && ! -L $TMP ]]; then rm -rf -- "$TMP"; fi
+    exit "$rc"
+}
+install_service() {
+    local requested=$1 load confsource
+    if owned; then verify_service; info '已安装；升级请使用 update。'; return 0; fi
+    load=$(load_state)
+    [[ $load == not-found ]] || die "已存在同名服务 ($load)，未接管。"
+    local file
+    if exists "$MANAGER"; then own_manager || die "已有其他管理入口：$MANAGER"; fi
+    for file in "$CORE" "$UNIT" "$CRON" "$UNIT.d"; do
+        ! exists "$file" || die "已有文件，未接管：$file"
+    done
+    if exists "$STATE/owner"; then die '已有其他来源的管理记录。'; fi
+    ensure_tools; prepare_release "$requested"
+    install -d -m 0700 -- "$STATE"
+    mkdir -p -- "$(dirname "$CONF")" "$(dirname "$CORE")" "$(dirname "$MANAGER")" "$LOGDIR"
+    if exists "$CONF"; then
+        check_existing_config "$STAGE/sing-box"
+        confsource=$CONF
+    else make_config; confsource=$TMP/config; fi
+    check_as_service "$STAGE/sing-box" "$confsource"
+    write_unit > "$TMP/unit"
+    journal install - "$NEXT" inactive
+    printf '%s\n' "$OWNER" > "$STATE/.owner.new"
+    mv -Tf -- "$STATE/.owner.new" "$STATE/owner"
+    UNDO=1
+    publish_release
+    if [[ $confsource != "$CONF" ]]; then atomic_file "$confsource" "$CONF" 0600; fi
+    switch_core "$NEXT"
+    atomic_file "$SELF" "$MANAGER" 0755
+    atomic_file "$TMP/unit" "$UNIT" 0644
+    systemctl daemon-reload
+    systemctl enable "$SERVICE"
+    systemctl start "$SERVICE"
+    wait_healthy
+    rm -- "$STATE/pending"; UNDO=0
+    info "安装成功。服务配置：$CONF"
+}
+update_service() {
+    local requested=$1 old active
+    verify_service
+    old=$(current_release)
+    ensure_tools; prepare_release "$requested"
+    check_as_service "$STAGE/sing-box" "$CONF"
+    if [[ $old == "$NEXT" ]]; then publish_release; info '已安装此版本，配置检查通过。'; return 0; fi
+    active=$(prop ActiveState)
+    case $active in active|inactive) ;; failed) active=inactive ;; *) die "服务处于过渡状态：$active" ;; esac
+    journal update "$old" "$NEXT" "$active"; UNDO=1
+    publish_release; switch_core "$NEXT"
+    if [[ $active == active ]]; then systemctl restart "$SERVICE"; wait_healthy; fi
+    rm -- "$STATE/pending"; UNDO=0
+    discard_release "$old"
+    info "核心已升级：${NEXT%-*}。配置及服务自启设置保留。"
+}
+uninstall_service() {
+    if ! owned; then
+        local load
+        load=$(load_state)
+        if [[ $load == not-found ]] && ! exists "$CORE" && ! exists "$UNIT" && ! exists "$STATE/owner"; then
+            if exists "$MANAGER"; then own_manager || die "已有其他管理入口：$MANAGER"; rm -- "$MANAGER"; fi
+            info '未安装服务。'; return
+        fi
+        die '检测到其他来源的安装，未卸载。'
+    fi
+    verify_service
+    local id
+    id=$(current_release)
+    check_removal_targets "$id"
+    journal remove - "$id" inactive
+    remove_files "$id"
+    info "已卸载程序。保留配置 $CONF 和日志。"
+}
+log_path() (
+    local wd
+    wd=$(prop WorkingDirectory) || return 1
+    cd -- "${wd:-/}" || return 1
+    config_json "$CORE" | jq -er 'if .log.disabled == true then error("日志已禁用") else (.log.output // "") end'
+)
+file_target() {
+    local file=$1 wd
+    if [[ $file != /* ]]; then wd=$(prop WorkingDirectory); file="${wd%/}/$file"; fi
+    printf '%s\n' "$file"
+}
+clear_log() {
+    local path size state
+    path=$(log_path)
+    [[ -n $path ]] || die '当前使用 journald，没有配置文件日志。'
+    path=$(file_target "$path")
+    if [[ -n $1 && $1 != "$path" ]]; then die "指定路径与服务配置不符：$path"; fi
+    [[ -f $path && ! -L $path ]] || die "无法清理此日志：$path"
+    size=$(stat -c %s -- "$path")
+    if (( size <= 25*1024*1024 )); then info '日志未超过 25 MiB。'; return; fi
+    state=$(prop ActiveState)
+    if [[ $state == active ]]; then check_as_service "$CORE" "$CONF"; fi
+    dd if=/dev/null "of=$path" conv=nocreat oflag=nofollow,nonblock status=none
+    info "日志已清理：$path"
+}
+cron_enable() {
+    command -v crontab >/dev/null || die '请先安装并启用 cron/crond。'
+    systemctl is-active --quiet cron.service || systemctl is-active --quiet crond.service || die 'cron/crond 未运行。'
+    local path
+    path=$(log_path); [[ -n $path ]] || die '当前使用 journald。'
+    if exists "$CRON"; then own_cron || die '同名计划任务属于其他程序。'; fi
+    tempdir
+    printf '# Managed by %s\nPATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin\n0 0 * * 6 root %s clear >/dev/null\n' "$OWNER" "$MANAGER" > "$TMP/cron"
+    atomic_file "$TMP/cron" "$CRON" 0644
+}
+status() {
+    local load
+    load=$(load_state)
+    if [[ $load == not-found ]]; then info '未安装。'; return; fi
+    systemctl --no-pager show "$SERVICE" -p FragmentPath -p ActiveState -p SubState -p UnitFileState -p MainPID -p NRestarts
+    if owned && [[ -x $CORE ]]; then "$CORE" version; info "配置：$CONF"; fi
+}
+usage() {
+    printf 'sing-box-yes %s\n' "$MANAGER_VERSION"
+    printf '%s\n' 'sing-box install|update [版本号]' 'sing-box start|stop|restart|status|check|enable|disable' \
+        'sing-box log|clear [配置中的日志路径]|auto-clear-on|auto-clear-off' \
+        'sing-box uninstall|recover' 'sing-box manager-update    更新管理脚本'
+}
+update_manager() {
+    local source=$SELF version
+    own_manager || die '无法确认管理入口归属。'
+    if [[ $source -ef $MANAGER ]]; then
+        tempdir
+        source="$TMP/manager"
+        fetch "https://raw.githubusercontent.com/$REPO/main/install.sh" "$source"
+    fi
+    if [[ $(tail -n 1 "$source") != '# End of sing-box-yes manager' ]] ||
+        ! grep -Fxq "# Managed by $OWNER" "$source" ||
+        ! grep -Fxq "REPO='$REPO'" "$source" || ! bash -n "$source"; then
+        die '管理脚本不完整或来源不匹配，已保留当前版本。'
+    fi
+    if cmp -s -- "$source" "$MANAGER"; then info '管理脚本已是此版本。'; return; fi
+    if ! version=$(bash "$source" --version) || ! valid_version "$version"; then
+        die '新管理脚本无法报告有效版本，已保留当前版本。'
+    fi
+    atomic_file "$source" "$MANAGER" 0755
+    info "管理脚本已更新：$version"
+}
+menu() {
+    local choice cmd
+    while true; do
+        printf '\nsing-box-yes %s\n' "$MANAGER_VERSION"
+        printf '%s\n' '1 安装   2 升级   3 卸载   4 启动   5 停止   6 重启' \
+            '7 状态   8 日志   9 清日志   A 检查配置   B 开机启动   C 取消自启' \
+            'D 定时清日志   E 取消定时清理   0 退出'
+        read -r -p '请选择 [0-E]：' choice || return 0
+        case ${choice^^} in
+            0) return ;; 1) cmd=install ;; 2) cmd=update ;; 3) cmd=uninstall ;;
+            4) cmd=start ;; 5) cmd=stop ;; 6) cmd=restart ;; 7) cmd=status ;; 8) cmd=log ;;
+            9) cmd=clear ;; A) cmd=check ;; B) cmd=enable ;; C) cmd=disable ;;
+            D) cmd=auto-clear-on ;; E) cmd=auto-clear-off ;; *) continue ;;
+        esac
+        trap ':' INT
+        bash "$SELF" "$cmd" || { [[ $? == 130 ]] || printf '[ERR] 操作失败。\n' >&2; }
+        trap 'exit 130' INT
+        if [[ ! -f $SELF ]]; then return; fi
+    done
+}
+main() {
+    local cmd=${1:-} arg=${2:-} path
+    case $cmd in -h|--help|help) usage; return ;; --version) echo "$MANAGER_VERSION"; return ;; esac
+    require_host
+    trap cleanup EXIT
+    trap 'exit 130' INT; trap 'exit 143' TERM; trap 'exit 129' HUP
+    if [[ ! -f $SELF ]]; then
+        die '无法读取 install.sh；请使用仓库的 bash <(curl ...) 命令。'
+    fi
+    SELF=$(realpath -- "$SELF")
+    case $cmd in
+        '') if ! exists "$MANAGER"; then
+                ( lock
+                  if ! exists "$MANAGER" && ! exists "$CORE" && ! exists "$UNIT" &&
+                     ! exists "$STATE" && [[ $(load_state) == not-found ]]; then
+                      check_local_directories
+                      mkdir -p -- "$(dirname "$MANAGER")"
+                      atomic_file "$SELF" "$MANAGER" 0755
+                  fi
+                )
+            fi
+            menu; return ;;
+        install|update)
+            [[ $# -le 2 ]] || die '版本参数过多。'
+            if [[ $# == 2 ]]; then valid_version "${arg#v}" || die '无效的版本号。'; fi ;;
+        clear) [[ $# -le 2 ]] || die 'clear 最多接收一个路径。' ;;
+        status|log|check|start|stop|restart|enable|disable|auto-clear-on|auto-clear-off|uninstall|recover|manager-update)
+            [[ $# == 1 ]] || die '参数过多。' ;;
+        *) usage >&2; exit 2 ;;
+    esac
+    safe_directory "$STATE"
+    if exists "$STATE/migrating" || exists "$STATE/legacy"; then
+        die '检测到接管版的状态记录；请使用原管理器管理此实例。'
+    fi
+    if [[ $cmd != status ]] || owned; then check_local_directories; fi
+    case $cmd in
+        status) status; return ;;
+        log) verify_service
+            if ! path=$(log_path); then
+                printf '[WARN] 无法取得文件日志路径，转到 %s 的 systemd 日志。\n' "$SERVICE" >&2
+                path=''
+            fi
+            if [[ -n $path ]]; then tail -n 100 -F -- "$(file_target "$path")"; else journalctl -u "$SERVICE" -n 100 -f; fi
+            return ;;
+        check) verify_service; check_as_service "$CORE" "$CONF"; return ;;
+    esac
+    lock
+    if [[ $cmd == manager-update ]]; then
+        [[ ! -e $STATE/pending ]] || die '有未完成的操作，请先运行 sing-box recover。'
+        update_manager
+        return
+    fi
+    if [[ -f $STATE/pending ]]; then
+        recover
+        if [[ $cmd == recover ]]; then return 0; fi
+    fi
+    case $cmd in
+        install) install_service "$arg" ;;
+        update) update_service "$arg" ;;
+        uninstall) uninstall_service ;;
+        recover) info '没有待恢复的操作。' ;;
+        *) verify_service
+            case $cmd in
+                start|restart) check_as_service "$CORE" "$CONF"; systemctl "$cmd" "$SERVICE"; wait_healthy ;;
+                stop|enable|disable) systemctl "$cmd" "$SERVICE" ;;
+                clear) clear_log "$arg" ;;
+                auto-clear-on) cron_enable ;;
+                auto-clear-off) if exists "$CRON"; then own_cron || die '同名任务属于其他程序。'; rm -- "$CRON"; fi ;;
+            esac ;;
     esac
 }
-
-start_to_run() {
-    set_as_entrance
-    clear
-    show_menu
-}
-
-main() {
-    if [[ $# > 0 ]]; then
-        case $1 in
-        "start")
-            start_sing-box
-            ;;
-        "stop")
-            stop_sing-box
-            ;;
-        "restart")
-            restart_sing-box
-            ;;
-        "status")
-            show_status
-            ;;
-        "enable")
-            enable_sing-box
-            ;;
-        "disable")
-            disable_sing-box
-            ;;
-        "log")
-            show_log
-            ;;
-        "clear")
-            clear_log
-            ;;
-        "update")
-            if [[ $# == 2 ]]; then
-                update_sing-box $2
-            else
-                update_sing-box
-            fi
-            ;;
-        "install")
-            if [[ $# == 2 ]]; then
-                install_sing-box $2
-            else
-                install_sing-box
-            fi
-            ;;
-        "uninstall")
-            uninstall_sing-box
-            ;;
-        *) show_help ;;
-        esac
-    else
-        start_to_run
+require_host() {
+    if [[ $EUID != 0 || $(uname -s) != Linux || ! -d /run/systemd/system ]] || ! command -v systemctl >/dev/null; then
+        die '需要 root 权限及运行中的 Linux/systemd。'
     fi
 }
-
-main $*
+if [[ ${BASH_SOURCE[0]:-} == "$0" || -z ${BASH_SOURCE[0]:-} ]]; then main "$@"; fi
+# End of sing-box-yes manager
