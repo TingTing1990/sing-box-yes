@@ -21,7 +21,7 @@ fi
 # sing-box-yes manager, maintained by TingTing1990. Original project: FranzKafkaYu/sing-box-yes.
 set -Eeuo pipefail
 umask 022
-MANAGER_VERSION='0.1.1-rc.6'
+MANAGER_VERSION='0.1.1'
 REPO='TingTing1990/sing-box-yes'
 TEMPLATE_REV='063dd39182005bb31230891d2ddd5fef10045d0f'
 TEMPLATE_SHA='8db49dadaa0d95a34e993adb3cfa0713d158b8d4933e2c29a60d1761f72a24b7'
@@ -545,10 +545,17 @@ status() {
     if [[ $rc != 0 || -z $load || -z $state ]]; then
         printf '[WARN] 无法读取 sing-box 的 systemd 状态。\n' >&2; return 1
     fi
-    if owned && current_release >/dev/null; then
-        managed=1
-        version=$("$CORE" version) || return 1
-        printf '%s[INF] 版本信息:%s%s\n' "$green" "$version" "$plain"
+    if owned; then
+        if (current_release) >/dev/null 2>&1; then
+            managed=1
+            if version=$("$CORE" version 2>/dev/null) && [[ -n $version ]]; then
+                printf '%s[INF] 版本信息:%s%s\n' "$green" "$version" "$plain"
+            else
+                printf '[WARN] 无法读取核心版本：%s\n' "$CORE" >&2
+            fi
+        else
+            printf '[WARN] 核心链接或发行目录异常：%s\n' "$CORE" >&2
+        fi
     fi
     color=$yellow
     case $state in
