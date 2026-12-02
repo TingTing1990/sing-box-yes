@@ -21,7 +21,7 @@ fi
 # sing-box-yes manager, maintained by TingTing1990. Original project: FranzKafkaYu/sing-box-yes.
 set -Eeuo pipefail
 umask 022
-MANAGER_VERSION='0.1.1'
+MANAGER_VERSION='0.1.2'
 REPO='TingTing1990/sing-box-yes'
 TEMPLATE_REV='063dd39182005bb31230891d2ddd5fef10045d0f'
 TEMPLATE_SHA='8db49dadaa0d95a34e993adb3cfa0713d158b8d4933e2c29a60d1761f72a24b7'
@@ -36,6 +36,10 @@ LOGDIR=/usr/local/sing-box
 STATE=/var/lib/sing-box-yes
 RELEASES=/usr/local/lib/sing-box-yes
 CRON=/etc/cron.d/sing-box-yes
+LIMITS=$UNIT.d/50-sing-box-yes-limits.conf
+ROTATE_NAME=sing-box-yes-logrotate
+ROTATE_UNIT=/etc/systemd/system/$ROTATE_NAME
+ROTATE_CONF=$STATE/logrotate.conf
 LOCK=/run/sing-box-yes.lock
 OWNER='TingTing1990/sing-box-yes:1'
 SELF=${BASH_SOURCE[0]:-}
@@ -211,6 +215,82 @@ LimitNOFILE=1000000
 WantedBy=multi-user.target
 EOF
 }
+check_protection_paths() {
+    local file name fragment
+    safe_directory "$UNIT.d"
+    for file in "$LIMITS" "$ROTATE_CONF" "$ROTATE_UNIT.service" "$ROTATE_UNIT.timer"; do
+        if exists "$file"; then
+            [[ -f $file && ! -L $file && $(stat -c %u -- "$file") == 0 ]] &&
+                grep -Fxq "# Managed by $OWNER" "$file" || die "已有其他来源的保护文件：$file"
+        fi
+    done
+    for name in "$ROTATE_NAME.service" "$ROTATE_NAME.timer"; do
+        fragment=$(systemctl show "$name" -p FragmentPath --value) || {
+            [[ $? == 4 && -z $fragment ]] || die "无法检查 systemd 单元：$name"
+        }
+        [[ -z $fragment || $fragment == "/etc/systemd/system/$name" ]] || die "已有其他来源的 systemd 单元：$fragment"
+    done
+}
+ensure_logrotate() {
+    if [[ -x /usr/sbin/logrotate ]]; then return; fi
+    if command -v apt-get >/dev/null; then
+        apt-get update
+        apt-get install -y --no-install-recommends logrotate
+    elif command -v dnf >/dev/null; then dnf install -y logrotate
+    elif command -v yum >/dev/null; then yum install -y logrotate
+    else die '默认文件日志轮转需要 logrotate。'; fi
+    [[ -x /usr/sbin/logrotate ]] || die '无法找到 /usr/sbin/logrotate。'
+}
+install_protection() {
+    local file
+    check_protection_paths
+    tempdir
+    cat > "$TMP/${LIMITS##*/}" <<EOF
+# Managed by $OWNER
+[Unit]
+StartLimitIntervalSec=60s
+StartLimitBurst=5
+EOF
+    cat > "$TMP/logrotate.conf" <<EOF
+# Managed by $OWNER
+$LOGDIR/sing-box.log {
+    size 25M
+    rotate 3
+    compress
+    copytruncate
+    missingok
+    notifempty
+}
+EOF
+    cat > "$TMP/$ROTATE_NAME.service" <<EOF
+# Managed by $OWNER
+[Unit]
+Description=Rotate the default sing-box log
+ConditionPathExists=$LOGDIR/sing-box.log
+[Service]
+Type=oneshot
+ExecStart=/usr/bin/flock -n -E 75 $LOCK /usr/sbin/logrotate -s $STATE/logrotate.status $ROTATE_CONF
+SuccessExitStatus=75
+EOF
+    cat > "$TMP/$ROTATE_NAME.timer" <<EOF
+# Managed by $OWNER
+[Unit]
+Description=Check the default sing-box log every 15 minutes
+[Timer]
+OnCalendar=*-*-* *:00/15:00
+[Install]
+WantedBy=timers.target
+EOF
+    mkdir -p -- "$UNIT.d"
+    for file in "$LIMITS" "$ROTATE_CONF" "$ROTATE_UNIT.service" "$ROTATE_UNIT.timer"; do
+        if ! cmp -s -- "$TMP/${file##*/}" "$file"; then atomic_file "$TMP/${file##*/}" "$file" 0644; fi
+    done
+    systemctl daemon-reload
+    systemctl enable --now "$ROTATE_NAME.timer"
+    systemctl is-active --quiet "$ROTATE_NAME.timer" || die '日志轮转定时器未启动。'
+    [[ $(prop StartLimitIntervalUSec) == '1min' && $(prop StartLimitBurst) == 5 ]] ||
+        die '实际启动限频不是 60 秒/5 次，请用 systemctl cat sing-box.service 检查其他覆盖项。'
+}
 check_as_service() (
     exec 9>&-
     local binary=$1 config=$2 wd=/ user='' group='' rc
@@ -318,6 +398,7 @@ journal() {
 }
 check_removal_targets() {
     local id=$1
+    check_protection_paths
     if exists "$UNIT"; then own_unit || die "保留非本工具 unit：$UNIT"; fi
     if exists "$MANAGER"; then own_manager || die "保留非本工具入口：$MANAGER"; fi
     if exists "$CRON"; then own_cron || die "保留非本工具任务：$CRON"; fi
@@ -326,8 +407,17 @@ check_removal_targets() {
 remove_files() {
     local id=$1
     check_removal_targets "$id"
+    systemctl daemon-reload
+    if exists "$ROTATE_UNIT.timer"; then
+        systemctl disable --now "$ROTATE_NAME.timer"
+    fi
+    if exists "$ROTATE_UNIT.service"; then systemctl stop "$ROTATE_NAME.service"; fi
+    rm -f -- "$ROTATE_UNIT.timer" "$ROTATE_UNIT.service" "$ROTATE_CONF" "$STATE/logrotate.status"
+    if exists "$LIMITS" || { [[ -d $UNIT.d && -f $STATE/pending ]] && [[ $(head -n 1 "$STATE/pending") == install ]]; }; then
+        rm -f -- "$LIMITS"
+        rmdir --ignore-fail-on-non-empty -- "$UNIT.d"
+    fi
     if exists "$UNIT"; then
-        systemctl daemon-reload
         [[ $(prop FragmentPath) == "$UNIT" ]] || die '服务来源已变化，停止清理。'
         systemctl stop "$SERVICE"
         systemctl disable "$SERVICE"
@@ -417,11 +507,12 @@ install_service() {
     [[ $load == not-found ]] || die "已存在同名服务 ($load)，未接管。"
     local file
     if exists "$MANAGER"; then own_manager || die "已有其他管理入口：$MANAGER"; fi
-    for file in "$CORE" "$UNIT" "$CRON" "$UNIT.d"; do
+    for file in "$CORE" "$UNIT" "$CRON" "$UNIT.d" "$ROTATE_UNIT.timer" "$ROTATE_UNIT.service" "$ROTATE_CONF"; do
         ! exists "$file" || die "已有文件，未接管：$file"
     done
     if exists "$STATE/owner"; then die '已有其他来源的管理记录。'; fi
-    ensure_tools; prepare_release "$requested"
+    check_protection_paths
+    ensure_tools; ensure_logrotate; prepare_release "$requested"
     install -d -m 0700 -- "$STATE"
     mkdir -p -- "$(dirname "$CONF")" "$(dirname "$CORE")" "$(dirname "$MANAGER")" "$LOGDIR"
     if exists "$CONF"; then
@@ -439,7 +530,7 @@ install_service() {
     switch_core "$NEXT"
     atomic_file "$SELF" "$MANAGER" 0755
     atomic_file "$TMP/unit" "$UNIT" 0644
-    systemctl daemon-reload
+    install_protection
     systemctl enable "$SERVICE"
     systemctl start "$SERVICE"
     wait_healthy
@@ -584,7 +675,8 @@ usage() {
     printf 'sing-box-yes %s\n' "$MANAGER_VERSION"
     printf '%s\n' 'sing-box install|update [版本号]' 'sing-box start|stop|restart|status|check|enable|disable' \
         'sing-box log|clear [配置中的日志路径]|auto-clear-on|auto-clear-off' \
-        'sing-box uninstall|recover' 'sing-box manager-update    更新管理脚本'
+        'sing-box uninstall|recover' 'sing-box manager-update    更新管理脚本' \
+        'sing-box protect           为现有安装启用启动限频和默认文件日志轮转'
 }
 update_manager() {
     local source=$SELF version
@@ -679,7 +771,7 @@ main() {
             [[ $# -le 2 ]] || die '版本参数过多。'
             if [[ $# == 2 ]]; then valid_version "${arg#v}" || die '无效的版本号。'; fi ;;
         clear) [[ $# -le 2 ]] || die 'clear 最多接收一个路径。' ;;
-        status|log|check|start|stop|restart|enable|disable|auto-clear-on|auto-clear-off|uninstall|recover|manager-update)
+        status|log|check|start|stop|restart|enable|disable|auto-clear-on|auto-clear-off|uninstall|recover|manager-update|protect)
             [[ $# == 1 ]] || die '参数过多。' ;;
         *) usage >&2; exit 2 ;;
     esac
@@ -718,6 +810,13 @@ main() {
         update) update_service "$arg" ;;
         uninstall) uninstall_service ;;
         recover) info '没有待恢复的操作。' ;;
+        protect)
+            verify_service
+            check_protection_paths
+            ensure_logrotate
+            install_protection
+            info '启动限频和默认文件日志轮转已生效。'
+            ;;
         *) verify_service
             case $cmd in
                 start|restart)
