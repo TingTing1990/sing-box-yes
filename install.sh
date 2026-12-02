@@ -21,7 +21,7 @@ fi
 # sing-box-yes manager, maintained by TingTing1990. Original project: FranzKafkaYu/sing-box-yes.
 set -Eeuo pipefail
 umask 022
-MANAGER_VERSION='0.1.1-rc.5'
+MANAGER_VERSION='0.1.1-rc.6'
 REPO='TingTing1990/sing-box-yes'
 TEMPLATE_REV='063dd39182005bb31230891d2ddd5fef10045d0f'
 TEMPLATE_SHA='8db49dadaa0d95a34e993adb3cfa0713d158b8d4933e2c29a60d1761f72a24b7'
@@ -136,13 +136,14 @@ prepare_release() {
         api="$api/tags/v$requested"
     else api="$api/latest"; fi
     fetch "$api" "$TMP/release.json"
-    tag=$(jq -er '.tag_name | strings' "$TMP/release.json")
+    tag=$(jq -er '.tag_name | strings' "$TMP/release.json") || die '无法从 GitHub 发行记录读取版本号。'
     version=${tag#v}
     valid_version "$version" && [[ $tag == "v$version" && ( -z $requested || $requested == "$version" ) ]] ||
         die 'GitHub 返回的版本与请求不符。'
     base=sing-box-$version-linux-$arch
     name=$base.tar.gz
-    entry=$(jq -ce --arg name "$name" '[.assets[] | select(.name == $name)] | select(length == 1) | .[0]' "$TMP/release.json")
+    entry=$(jq -ce --arg name "$name" '[.assets[] | select(.name == $name)] | select(length == 1) | .[0]' "$TMP/release.json") ||
+        die "无法在 $tag 的 linux-$arch 发行记录中找到唯一的安装包：$name"
     hash=$(jq -er '.digest | strings | select(test("^sha256:[a-f0-9]{64}$")) | ltrimstr("sha256:")' <<< "$entry") ||
         die "该版本没有可验证的官方 SHA-256：$name"
     url="https://github.com/SagerNet/sing-box/releases/download/$tag/$name"
@@ -348,9 +349,15 @@ recover() {
     [[ ${#j[@]} == 4 ]] || die '恢复记录无效。'
     valid_id "${j[2]}" || die '恢复记录中的版本无效。'
     if ! owned; then
-        if [[ ! -e $STATE/owner && ( ${j[0]} == install || ${j[0]} == remove ) ]] &&
-            ! exists "$CORE" && ! exists "$MANAGER" && ! exists "$UNIT"; then
+        if [[ ( ${j[0]} == install || ${j[0]} == remove ) && ${j[1]} == - && ${j[3]} == inactive ]] &&
+            ! exists "$STATE/owner" && ! exists "$CORE" && ! exists "$UNIT"; then
+            if exists "$MANAGER"; then
+                if [[ ${j[0]} != install ]] || ! own_manager; then die '恢复记录与现有管理入口不符。'; fi
+            fi
+            if [[ ${j[0]} == install ]]; then rm -f -- "$STATE/.owner.new"; fi
             rm -- "$STATE/pending"
+            rmdir --ignore-fail-on-non-empty -- "$STATE"
+            info '先前操作已恢复，配置和日志保留。'
             return 0
         fi
         die '恢复记录缺少归属信息。'
@@ -366,6 +373,7 @@ recover() {
             if [[ $cur != "${j[1]}" ]]; then switch_core "${j[1]}"; fi
             if [[ ${j[3]} == active ]]; then
                 if ! live_pid >/dev/null; then
+                    check_config_path
                     systemctl reset-failed "$SERVICE"
                     systemctl restart "$SERVICE"
                 fi
@@ -441,6 +449,7 @@ install_service() {
 update_service() {
     local requested=$1 old active
     verify_service
+    check_config_path
     old=$(current_release)
     ensure_tools; prepare_release "$requested"
     check_as_service "$STAGE/sing-box" "$CONF"
@@ -474,6 +483,7 @@ uninstall_service() {
 }
 log_path() (
     local wd
+    check_config_path
     wd=$(prop WorkingDirectory) || return 1
     cd -- "${wd:-/}" || return 1
     config_json "$CORE" | jq -er 'if .log.disabled == true then error("日志已禁用") else (.log.output // "") end'
@@ -484,7 +494,7 @@ file_target() {
     printf '%s\n' "$file"
 }
 clear_log() {
-    local path size state
+    local path size state pid fd=''
     path=$(log_path)
     [[ -n $path ]] || die '当前使用 journald，没有配置文件日志。'
     path=$(file_target "$path")
@@ -493,7 +503,16 @@ clear_log() {
     size=$(stat -c %s -- "$path")
     if (( size <= 25*1024*1024 )); then info '日志未超过 25 MiB。'; return; fi
     state=$(prop ActiveState)
-    if [[ $state == active ]]; then check_as_service "$CORE" "$CONF"; fi
+    case $state in
+        active)
+            pid=$(live_pid) || die '无法确认运行中的 sing-box 进程，已保留日志。'
+            for fd in "/proc/$pid/fd/"*; do
+                if [[ $fd -ef $path ]]; then break; fi
+            done
+            [[ $fd -ef $path ]] || die "运行中的 sing-box 未打开配置指定的日志，已保留：$path" ;;
+        inactive|failed) ;;
+        *) die "服务状态为 $state，稍后再清理日志。" ;;
+    esac
     dd if=/dev/null "of=$path" conv=nocreat oflag=nofollow,nonblock status=none
     info "日志已清理：$path"
 }
@@ -508,11 +527,51 @@ cron_enable() {
     atomic_file "$TMP/cron" "$CRON" 0644
 }
 status() {
-    local load
-    load=$(load_state)
-    if [[ $load == not-found ]]; then info '未安装。'; return; fi
-    systemctl --no-pager show "$SERVICE" -p FragmentPath -p ActiveState -p SubState -p UnitFileState -p MainPID -p NRestarts
-    if owned && [[ -x $CORE ]]; then "$CORE" version; info "配置：$CONF"; fi
+    local snapshot rc=0 key value load='' state='' enabled='' pid='' since='' runtime rss version managed=0
+    local green='' yellow='' red='' plain='' color
+    if [[ -t 1 && ${TERM:-} != dumb && -z ${NO_COLOR:-} ]]; then
+        green=$'\033[0;32m'; yellow=$'\033[0;33m'; red=$'\033[0;31m'; plain=$'\033[0m'
+    fi
+    snapshot=$(systemctl show "$SERVICE" -p LoadState -p ActiveState -p UnitFileState -p MainPID -p ActiveEnterTimestamp) || rc=$?
+    while IFS='=' read -r key value; do
+        case $key in
+            LoadState) load=$value ;; ActiveState) state=$value ;; UnitFileState) enabled=$value ;;
+            MainPID) pid=$value ;; ActiveEnterTimestamp) since=$value ;;
+        esac
+    done <<< "$snapshot"
+    if [[ $load == not-found && ( $rc == 0 || $rc == 4 ) ]]; then
+        printf '[INF] sing-box状态: %s未安装%s\n' "$red" "$plain"; return 0
+    fi
+    if [[ $rc != 0 || -z $load || -z $state ]]; then
+        printf '[WARN] 无法读取 sing-box 的 systemd 状态。\n' >&2; return 1
+    fi
+    if owned && current_release >/dev/null; then
+        managed=1
+        version=$("$CORE" version) || return 1
+        printf '%s[INF] 版本信息:%s%s\n' "$green" "$version" "$plain"
+    fi
+    color=$yellow
+    case $state in
+        active) state=已运行; color=$green ;; inactive) state=未运行 ;; failed) state=运行失败; color=$red ;;
+        activating) state=正在启动 ;; deactivating) state=正在停止 ;; reloading) state=正在重载 ;;
+    esac
+    printf '[INF] sing-box状态: %s%s%s\n' "$color" "$state" "$plain"
+    case $enabled in
+        enabled) enabled=是; color=$green ;; disabled) enabled=否; color=$red ;;
+        *) enabled=${enabled:-未知}; color=$yellow ;;
+    esac
+    printf '[INF] sing-box是否开机自启: %s%s%s\n' "$color" "$enabled" "$plain"
+    if [[ $pid =~ ^[1-9][0-9]*$ ]]; then
+        runtime=$(LC_ALL=C SYSTEMD_COLORS=0 systemctl --no-pager --full --lines=0 status "$SERVICE" |
+            sed -n 's/^[[:space:]]*Active:.* since //p') || runtime=''
+        rss=$(awk '/^VmRSS:/ { print $2, $3 }' "/proc/$pid/status" 2>/dev/null) || rss=''
+        printf '%s[INF] #####################\n[INF] 进程ID:%s\n' "$green" "$pid"
+        printf '[INF] 运行时长：%s\n[INF] 内存占用:%s\n' "${runtime:-${since:-未知}}" "${rss:-未知}"
+        printf '[INF] #####################%s\n' "$plain"
+    fi
+    if (( managed )); then
+        printf '%s[INF] 配置文件路径:%s\n[INF] 可执行文件路径:%s%s\n' "$green" "$CONF" "$CORE" "$plain"
+    fi
 }
 usage() {
     printf 'sing-box-yes %s\n' "$MANAGER_VERSION"
@@ -539,50 +598,6 @@ update_manager() {
     fi
     atomic_file "$source" "$MANAGER" 0755
     info "管理脚本已更新：$version"
-}
-menu_status() {
-    local snapshot rc=0 key value load='' state='' enabled='' pid='' id
-    snapshot=$(systemctl show "$SERVICE" -p LoadState -p ActiveState -p UnitFileState -p MainPID) || rc=$?
-    while IFS='=' read -r key value; do
-        case $key in
-            LoadState) load=$value ;; ActiveState) state=$value ;;
-            UnitFileState) enabled=$value ;; MainPID) pid=$value ;;
-        esac
-    done <<< "$snapshot"
-    if [[ $load == not-found && ( $rc == 0 || $rc == 4 ) ]]; then
-        info 'sing-box 状态：未安装'; return
-    fi
-    if [[ $rc != 0 || -z $load || -z $state ]]; then
-        printf '[WARN] 无法读取 sing-box 的 systemd 状态。\n' >&2; return
-    fi
-    case $state in
-        active) state=已运行 ;; inactive) state=已停止 ;; failed) state=启动或运行失败 ;;
-        activating) state=正在启动 ;; deactivating) state=正在停止 ;; reloading) state=正在重载 ;;
-    esac
-    case $enabled in enabled) enabled=是 ;; disabled) enabled=否 ;; esac
-    info "sing-box 状态：$state"
-    info "开机自启：${enabled:-未知}"
-    if owned && id=$(current_release 2>/dev/null); then
-        id=${id%-*}; info "核心版本：${id#v}"
-        info "配置文件：$CONF"
-        info "核心路径：$CORE"
-    fi
-    if [[ $pid =~ ^[1-9][0-9]*$ ]]; then
-        info "进程 ID：$pid"
-        # Minimal Debian images can omit ps. Use the process start tick and RSS directly.
-        awk -v hz="$(getconf CLK_TCK)" '
-            FILENAME == "/proc/uptime" { uptime = $1 }
-            FILENAME ~ /\/stat$/ { sub(/^.*\) /, ""); start = $20 }
-            /^VmRSS:/ { rss = $2 }
-            END {
-                if (hz > 0 && start > 0 && uptime >= start / hz) {
-                    sec = int(uptime - start / hz)
-                    printf "[INF] 运行时长：%d 天 %02d:%02d:%02d\n", int(sec/86400), int(sec/3600)%24, int(sec/60)%60, sec%60
-                }
-                if (rss != "") printf "[INF] 内存占用：%s KiB\n", rss
-            }
-        ' /proc/uptime "/proc/$pid/stat" "/proc/$pid/status" 2>/dev/null || :
-    fi
 }
 menu_screen() {
     local green='' plain=''
@@ -611,7 +626,7 @@ menu_screen() {
   ${green}E.${plain} 取消 sing-box 定时清除日志
 
 EOF
-    menu_status
+    bash "$SELF" status || :
 }
 menu() {
     local choice cmd
@@ -679,7 +694,7 @@ main() {
                 exec journalctl -u "$SERVICE" -n 100 -f
             fi
             ;;
-        check) verify_service; check_as_service "$CORE" "$CONF"; info "配置检查通过：$CONF"; return ;;
+        check) verify_service; check_config_path; check_as_service "$CORE" "$CONF"; info "配置检查通过：$CONF"; return ;;
     esac
     lock
     if [[ $cmd == manager-update ]]; then
@@ -699,6 +714,7 @@ main() {
         *) verify_service
             case $cmd in
                 start|restart)
+                    check_config_path
                     check_as_service "$CORE" "$CONF"
                     systemctl "$cmd" "$SERVICE"
                     wait_healthy
