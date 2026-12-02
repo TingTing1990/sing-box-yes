@@ -24,34 +24,39 @@ sing-box update 1.14.7
 在服务器command line内输入sing-box回车即可进入管理菜单,当前菜单内容如下所示：  
 
 ```
-  sing-box-v0.0.2 管理脚本
+  sing-box-v0.1.1 管理脚本
   0. 退出脚本
 ————————————————
   1. 安装 sing-box 服务
-  2. 更新 sing-box 服务
+  2. 更新 sing-box 核心
   3. 卸载 sing-box 服务
   4. 启动 sing-box 服务
   5. 停止 sing-box 服务
   6. 重启 sing-box 服务
   7. 查看 sing-box 状态
-  8. 查看 sing-box 日志
+  8. 查看 sing-box 日志（Ctrl+C 返回）
   9. 清除 sing-box 日志
   A. 检查 sing-box 配置
 ————————————————
   B. 设置 sing-box 开机自启
   C. 取消 sing-box 开机自启
-  D. 设置 sing-box 定时清除日志&重启
-  E. 取消 sing-box 定时清除日志&重启
- 
-[INF] 版本信息:sing-box 1.13.19
+  D. 设置 sing-box 定时清除日志
+  E. 取消 sing-box 定时清除日志
+
+[INF] 版本信息:sing-box version 1.15.0-alpha.16
+
+Environment: go1.27.4 linux/amd64
+Tags: with_quic,with_dhcp,with_wireguard,with_utls,with_acme,with_clash_api,with_tailscale,with_ccm,with_ocm,with_cloudflared,with_naive_outbound,with_usbip,with_openvpn,with_openconnect,badlinkname,tfogo_checklinkname0,with_purego
+Revision: 21ce047e1941eddc15f3bb99e77f99f3163a1f05
+CGO: disabled
 [INF] sing-box状态: 已运行
 [INF] sing-box是否开机自启: 是
-[INF] ##################### 
-[INF] 进程ID:303895 
-[INF] 运行时长：Sun 2026-08-18 14:52:42 CST; 1min 42s ago  
-[INF] 内存占用:14336 kB 
-[INF] ##################### 
-[INF] 配置文件路径:/usr/local/etc/sing-box/config.json 
+[INF] #####################
+[INF] 进程ID:2658667
+[INF] 运行时长：Wed 2026-12-02 20:31:42 CST; 29min ago
+[INF] 内存占用:57568 kB
+[INF] #####################
+[INF] 配置文件路径:/usr/local/etc/sing-box/config.json
 [INF] 可执行文件路径:/usr/local/bin/sing-box   
 
 ```   
